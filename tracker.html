@@ -470,7 +470,7 @@ var FIELDS = [
  ['Property',[['con','Contractor','con',2],['type','Job type','type',1],['rec','Date received','date',1],['addr','Address','text',4],['uprn','UPRN','text',2],['key','Access key','text',2]]],
  ['Dates & work',[['tcd','TCD (target completion)','date',1],['sch','Scheduled date','date',1],['comp','Completion date','date',1],['status','Status','status',1],['eng','Engineer','eng',2],['visits','Visits','number',1]]],
  ['Paperwork',[['photos','Photos sent','yn',1],['codes','Codes sent','yn',1],['codeok','Codes approved','ynp',1],['certreq','Cert required?','yn',1],['cert','Cert issued','ynp',1],['certdate','Cert date','date',1],['sor','SOR codes','text',2]]],
- ['Invoice',[['inv','Invoice no','text',1],['invsent','Invoice sent','yn',1],['amt','Total (£)','money',1],['pay','Payment','pay',1]]],
+ ['Invoice',[['inv','Invoice no * (XXXXX = no charge)','text',1],['invsent','Invoice sent','yn',1],['amt','Total (£)','money',1],['pay','Payment','pay',1]]],
  ['Notes',[['rem','Remarks','area',4]]]
 ];
 function opts(list, v, blank){ return (blank!==false?'<option value=""></option>':'')+list.map(function(o){ var val=o[0]!==undefined&&Array.isArray(o)?o[0]:o, lab=Array.isArray(o)?o[1]:o; return '<option value="'+esc(val)+'"'+(String(v||'')===String(val)?' selected':'')+'>'+esc(lab)+'</option>'; }).join(''); }
@@ -652,6 +652,7 @@ function saveJob(){
   if(!j.addr){ toast('Enter the property address'); return; }
   if(!j.con){ toast('Choose a contractor'); return; }
   if(!mkOf(j.rec)){ toast('Enter the date received — it decides which month the property goes in'); var r=document.getElementById('j-rec'); if(r) r.focus(); return; }
+  if(!j.inv){ toast('Enter the invoice number this property goes on (XXXXX if there is nothing to charge)'); var iv=document.getElementById('j-inv'); if(iv) iv.focus(); return; }
   j.updated = Date.now();
   var id = EDIT, isNew = !id;
   if(isNew){ id = uid('j'); j.created = Date.now(); }

@@ -451,6 +451,22 @@ function dupIds(list){
   return ids;
 }
 
+/* already billed = same address AND same total on ANY other saved invoice.
+   The invoice being rebuilt (same contractor + same month, or the one being edited) is not counted. */
+function addrSame(a){ return String(a||'').toLowerCase().replace(/\(.*?\)/g,' ').replace(/[^a-z0-9]/g,''); }
+function priorInvoiced(e, cid, mk, editingId){
+  var ka = addrSame(e.address), amt = n(e.amount).toFixed(2), out = [];
+  DB.minvoices.forEach(function(v){
+    if(v.id===editingId) return;
+    if(v.contractorId===cid && v.month===mk) return;
+    var hit = linesOf(v).some(function(x){
+      return addrSame(x.l.address)===ka && (n(x.l.amount).toFixed(2)===amt || lineOrig(x.l).toFixed(2)===amt);
+    });
+    if(hit) out.push({number:v.number||'(no number)', dateRaised:v.dateRaised||'', status:v.status||''});
+  });
+  return out;
+}
+
 function sum(arr,f){var t=0;for(var i=0;i<arr.length;i++)t+=n(f(arr[i]));return t;}
 function worksValue(list){return sum(list,function(e){return e.amount;});}
 function invPaid(v){ return v.status==='Paid' ? n(v.amount) : (v.status==='Partially Paid' ? n(v.paid) : 0); }
@@ -1019,10 +1035,11 @@ function openGen(cid,mk){
   var gi = {};
   groups.forEach(function(g,i){ g.items.forEach(function(e){ gi[e.id]=i; }); });
   GEN = {
-    cid: cid, mk: mk, editing: null,
+    cid: cid, mk: mk, editing: null, replace: null,
     lines: es.map(function(e){
       return {id:e.id, address:e.address, date:e.date, ref:e.ref||'', desc:e.desc||'', wtype:workTypeOf(e),
-              amount:n(e.amount), include:true, group:(gi[e.id]===undefined?-1:gi[e.id])};
+              amount:n(e.amount), include:true, group:(gi[e.id]===undefined?-1:gi[e.id]),
+              prior:priorInvoiced(e, cid, mk, null), pans:null};
     }),
     groups: groups.map(function(g){ return {addr:g.items[0].address, amount:n(g.items[0].amount), count:g.items.length, answer:null}; })
   };
@@ -1050,20 +1067,42 @@ function renderGen(){
     '</div>';
   });
 
+  g.lines.forEach(function(l,i){
+    if(!l.prior || !l.prior.length) return;
+    if(l.pans===null) unanswered++;
+    var where = l.prior.map(function(p){ return 'invoice <b>'+esc(p.number)+'</b>'+(p.dateRaised?' (raised '+uk(p.dateRaised)+(p.status?', '+esc(p.status):'')+')':''); }).join(' and ');
+    h += '<div class="dupbox'+(l.pans?' done':'')+'">'+
+      '<div class="dt">'+(l.pans==='keep'?'✓ Kept':l.pans==='remove'?'✓ Removed':'⚠ Already invoiced')+'</div>'+
+      '<div class="dl"><b>'+esc(l.address)+'</b> at '+fmt(l.amount)+' is already on '+where+' — same address, same total.'+
+      (l.pans==='keep' ? ' Billing it again on this invoice.' : l.pans==='remove' ? ' Left off this invoice.' : ' Keep it on this invoice or remove it?')+'</div>'+
+      (l.pans ? '<button class="btn b-ghost" onclick="answerPrior('+i+',null)">Change answer</button>'
+              : '<button class="btn b-primary" onclick="answerPrior('+i+',\'keep\')">Keep</button>'+
+                '<button class="btn b-danger" onclick="answerPrior('+i+',\'remove\')">Remove</button>')+
+    '</div>';
+  });
+
+  if(g.replace){
+    h += '<div class="dupbox"><div class="dt">⚠ Invoice already exists</div>'+
+      '<div class="dl">'+esc(g.replace.why)+' Replace the old one with this one, or keep both?</div>'+
+      '<button class="btn b-danger" onclick="saveMonthly(\'replace\')">Replace old invoice</button>'+
+      '<button class="btn b-ghost" onclick="saveMonthly(\'both\')">Keep both</button>'+
+      '<button class="btn b-ghost" onclick="GEN.replace=null;renderGen()">Cancel</button></div>';
+  }
+
   h += '<div class="sec"><h3>Properties on this invoice</h3><span style="font-size:12px;color:var(--mute)">Untick to leave one off</span></div>';
   var total = 0;
   g.lines.forEach(function(l,i){
     if(l.include) total += l.amount;
     h += '<div class="gl'+(l.include?'':' off')+'">'+
       '<input type="checkbox" '+(l.include?'checked':'')+' onchange="toggleGenLine('+i+')">'+
-      '<div class="ga"><b>'+esc(addrOut(l.address, null, l))+'</b>'+(l.group>-1?'<span class="rep">REPEATED</span>':'')+
+      '<div class="ga"><b>'+esc(addrOut(l.address, null, l))+'</b>'+(l.group>-1?'<span class="rep">REPEATED</span>':'')+(l.prior&&l.prior.length?'<span class="rep">ALREADY INVOICED</span>':'')+
       '<div style="font-size:11px;color:var(--mute);margin-top:2px">'+uk(l.date)+(l.ref?' · '+esc(l.ref):'')+' '+codeChip(findEntry(l.id))+'</div></div>'+
       '<div class="gv">'+fmt(l.amount)+'</div></div>';
   });
   h += '<div class="gtot"><span>Invoice total</span><span>'+fmt(total)+'</span></div>';
 
   h += unanswered
-    ? '<div class="hintline" style="color:var(--red);font-weight:700">Answer the repeat check'+(unanswered>1?'s':'')+' above before generating.</div>'+
+    ? '<div class="hintline" style="color:var(--red);font-weight:700">Answer the '+unanswered+' check'+(unanswered>1?'s':'')+' above before generating.</div>'+
       '<button class="btn b-ghost" style="width:100%" disabled>Generate invoice</button>'
     : '<button class="btn b-primary" style="width:100%" onclick="saveMonthly()">Generate invoice</button>';
 
@@ -1084,15 +1123,35 @@ function answerDup(i,ans){
   GEN.number = val('i-mnum'); GEN.dateRaised = val('i-mdate'); GEN.status = val('i-mstat');
   renderGen();
 }
+function answerPrior(i,ans){
+  var l = GEN.lines[i];
+  l.pans = ans;
+  if(ans) l.include = (ans==='keep');
+  GEN.number = val('i-mnum'); GEN.dateRaised = val('i-mdate'); GEN.status = val('i-mstat');
+  renderGen();
+}
 function toggleGenLine(i){
   GEN.lines[i].include = !GEN.lines[i].include;
   GEN.number = val('i-mnum'); GEN.dateRaised = val('i-mdate'); GEN.status = val('i-mstat');
   renderGen();
 }
 
-function saveMonthly(){
+function saveMonthly(mode){
   var num = val('i-mnum');
   if(!num){ toast('Put your invoice number in first'); return; }
+  // never create a second invoice with the same number, or a second one for the same contractor + month, without asking
+  var clash = DB.minvoices.filter(function(v){
+    if(v.id===GEN.editing) return false;
+    return String(v.number||'').trim()===num.trim() || (v.contractorId===GEN.cid && v.month===GEN.mk);
+  });
+  if(clash.length && !mode){
+    GEN.number = num; GEN.dateRaised = val('i-mdate'); GEN.status = val('i-mstat');
+    GEN.replace = {ids: clash.map(function(v){ return v.id; }),
+      why: clash.map(function(v){ return 'Invoice '+(v.number||'(no number)')+' for '+((contractor(v.contractorId)||{}).name||'')+' '+(v.month?monthFull(v.month):'')+' already exists ('+fmt(v.amount)+', raised '+uk(v.dateRaised)+').'; }).join(' ')};
+    renderGen();
+    return;
+  }
+  var replaceIds = (mode==='replace' && GEN.replace) ? GEN.replace.ids : [];
   var lines = GEN.lines.filter(function(l){return l.include;})
     .map(function(l){ return {entryId:l.id, address:l.address, date:l.date, ref:l.ref, desc:l.desc, wtype:l.wtype||'', amount:l.amount}; });
   if(!lines.length){ toast('Tick at least one property'); return; }
@@ -1106,7 +1165,13 @@ function saveMonthly(){
   };
   var id = GEN.editing || uid('m');
   closeModal();
-  save('minvoices/'+id, rec, 'Invoice '+num+' generated');
+  if(replaceIds.length){
+    var map = {}; map['minvoices/'+id] = rec;
+    replaceIds.forEach(function(rid){ if(rid!==id) map['minvoices/'+rid] = null; });
+    applyUpdate(map, 'Invoice '+num+' generated — old invoice replaced');
+  } else {
+    save('minvoices/'+id, rec, 'Invoice '+num+' generated');
+  }
   exportInvoiceXLSX(rec);   // download the invoice with each property's codes and total straight away
 }
 
