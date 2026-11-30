@@ -1139,6 +1139,9 @@ function toggleGenLine(i){
 function saveMonthly(mode){
   var num = val('i-mnum');
   if(!num){ toast('Put your invoice number in first'); return; }
+  var open = GEN.groups.filter(function(gr){ return gr.answer===null; }).length +
+             GEN.lines.filter(function(l){ return l.prior && l.prior.length && l.pans===null; }).length;
+  if(open){ toast('Answer the Keep / Remove checks first'); return; }
   // never create a second invoice with the same number, or a second one for the same contractor + month, without asking
   var clash = DB.minvoices.filter(function(v){
     if(v.id===GEN.editing) return false;
