@@ -284,7 +284,7 @@ if(FB_OK){
   rtdb = firebase.database();
 }
 
-var DB  = {contractors:[], entries:[], invoices:[], minvoices:[], tjobs:[], settings:{}};
+var DB  = {contractors:[], entries:[], invoices:[], minvoices:[], tjobs:[], tmonths:[], settings:{}};
 var route = {view:'home'};
 var modalOpen = false, pendingRender = false, seedTried = false;
 
@@ -328,6 +328,7 @@ function watchData(){
     DB.invoices    = mapToList(v.invoices);
     DB.minvoices   = mapToList(v.minvoices);
     DB.tjobs       = mapToList(v.tracker && v.tracker.jobs);
+    DB.tmonths     = mapToList(v.tracker && v.tracker.months);
     DB.settings    = (v.meta && v.meta.settings) || {};
     var wb = document.getElementById('wtbtn'); if(wb) wb.textContent = 'Work type on downloads: '+(wtOn()?'on':'off');
     stamp();
@@ -451,18 +452,42 @@ function dupIds(list){
   return ids;
 }
 
-/* already billed = same address AND same total on ANY other saved invoice.
+/* already billed = the same entry, or the same address AND same total, on ANY other saved invoice —
+   or the job tracker has already given that job an invoice number from another month
+   (invoices are often raised from the job tracker before they exist here).
    The invoice being rebuilt (same contractor + same month, or the one being edited) is not counted. */
 function addrSame(a){ return String(a||'').toLowerCase().replace(/\(.*?\)/g,' ').replace(/[^a-z0-9]/g,''); }
+function jobAddrSame(a){ return String(a||'').toLowerCase().replace(/\(.*?\)/g,' ').replace(/\blondon\b/g,' ').replace(/[^a-z0-9]/g,''); }
 function priorInvoiced(e, cid, mk, editingId){
-  var ka = addrSame(e.address), amt = n(e.amount).toFixed(2), out = [];
+  var ka = addrSame(e.address), amt = n(e.amount).toFixed(2), out = [], seen = {};
+  var add = function(num, dateRaised, status, source){
+    var k = String(num||'').trim().toLowerCase(); if(!k || seen[k]) return; seen[k] = 1;
+    out.push({number:String(num).trim(), dateRaised:dateRaised||'', status:status||'', source:source});
+  };
+  // numbers that belong to the invoice being built — never count these as "already invoiced"
+  var own = {};
+  DB.minvoices.forEach(function(v){
+    if(v.id===editingId || (v.contractorId===cid && v.month===mk)) own[String(v.number||'').trim().toLowerCase()] = 1;
+  });
+  (DB.tmonths||[]).forEach(function(r){ if(r && r.mk===mk && r.inv) own[String(r.inv).trim().toLowerCase()] = 1; });
+
   DB.minvoices.forEach(function(v){
     if(v.id===editingId) return;
     if(v.contractorId===cid && v.month===mk) return;
     var hit = linesOf(v).some(function(x){
+      if(x.l.entryId && x.l.entryId===e.id) return true;
       return addrSame(x.l.address)===ka && (n(x.l.amount).toFixed(2)===amt || lineOrig(x.l).toFixed(2)===amt);
     });
-    if(hit) out.push({number:v.number||'(no number)', dateRaised:v.dateRaised||'', status:v.status||''});
+    if(hit) add(v.number||'(no number)', v.dateRaised, v.status, 'invoice');
+  });
+
+  var kj = jobAddrSame(e.address);
+  DB.tjobs.forEach(function(j){
+    var inv = String(j.inv||'').trim();
+    if(!inv || /^x+$/i.test(inv) || own[inv.toLowerCase()]) return;
+    var linked = e.jobId && j.id===e.jobId;
+    var same = kj && jobAddrSame(j.addr)===kj && j.amt!=null && n(j.amt).toFixed(2)===amt;
+    if(linked || same) add(inv, '', 'job tracker', 'job');
   });
   return out;
 }
@@ -1037,9 +1062,11 @@ function openGen(cid,mk){
   GEN = {
     cid: cid, mk: mk, editing: null, replace: null,
     lines: es.map(function(e){
+      // already on another invoice → left off automatically; "Change answer" puts it back if it really is a new job
+      var prior = priorInvoiced(e, cid, mk, null), billed = prior.length > 0;
       return {id:e.id, address:e.address, date:e.date, ref:e.ref||'', desc:e.desc||'', wtype:workTypeOf(e),
-              amount:n(e.amount), include:true, group:(gi[e.id]===undefined?-1:gi[e.id]),
-              prior:priorInvoiced(e, cid, mk, null), pans:null};
+              amount:n(e.amount), include:!billed, group:(gi[e.id]===undefined?-1:gi[e.id]),
+              prior:prior, pans:billed ? 'remove' : null};
     }),
     groups: groups.map(function(g){ return {addr:g.items[0].address, amount:n(g.items[0].amount), count:g.items.length, answer:null}; })
   };
@@ -1070,11 +1097,11 @@ function renderGen(){
   g.lines.forEach(function(l,i){
     if(!l.prior || !l.prior.length) return;
     if(l.pans===null) unanswered++;
-    var where = l.prior.map(function(p){ return 'invoice <b>'+esc(p.number)+'</b>'+(p.dateRaised?' (raised '+uk(p.dateRaised)+(p.status?', '+esc(p.status):'')+')':''); }).join(' and ');
+    var where = l.prior.map(function(p){ return 'invoice <b>'+esc(p.number)+'</b>'+(p.source==='job'?' (in the job tracker)':(p.dateRaised?' (raised '+uk(p.dateRaised)+(p.status?', '+esc(p.status):'')+')':'')); }).join(' and ');
     h += '<div class="dupbox'+(l.pans?' done':'')+'">'+
-      '<div class="dt">'+(l.pans==='keep'?'✓ Kept':l.pans==='remove'?'✓ Removed':'⚠ Already invoiced')+'</div>'+
-      '<div class="dl"><b>'+esc(l.address)+'</b> at '+fmt(l.amount)+' is already on '+where+' — same address, same total.'+
-      (l.pans==='keep' ? ' Billing it again on this invoice.' : l.pans==='remove' ? ' Left off this invoice.' : ' Keep it on this invoice or remove it?')+'</div>'+
+      '<div class="dt">'+(l.pans==='keep'?'✓ Kept':l.pans==='remove'?'✓ Left off — already invoiced':'⚠ Already invoiced')+'</div>'+
+      '<div class="dl"><b>'+esc(l.address)+'</b> at '+fmt(l.amount)+' is already on '+where+'.'+
+      (l.pans==='keep' ? ' Billing it again on this invoice.' : l.pans==='remove' ? ' Left off this invoice. Only press “Change answer” if this is a new job.' : ' Keep it on this invoice or remove it?')+'</div>'+
       (l.pans ? '<button class="btn b-ghost" onclick="answerPrior('+i+',null)">Change answer</button>'
               : '<button class="btn b-primary" onclick="answerPrior('+i+',\'keep\')">Keep</button>'+
                 '<button class="btn b-danger" onclick="answerPrior('+i+',\'remove\')">Remove</button>')+
